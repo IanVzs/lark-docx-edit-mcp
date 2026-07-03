@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "lark-docx-edit": {
+      "command": "/absolute/path/to/lark-docx-edit-mcp/.venv/bin/python",
+      "args": ["-m", "lark_docx_edit_mcp"],
+      "env": {
+        "PYTHONUNBUFFERED": "1",
+        "LARK_APP_ID": "cli_xxxxxxxxxxxxxxxx",
+        "LARK_APP_SECRET": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "LARK_DOMAIN": "https://open.feishu.cn"
+      }
+    }
+  }
+}
