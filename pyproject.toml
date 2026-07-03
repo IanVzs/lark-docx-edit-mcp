@@ -1,6 +1,6 @@
 [project]
 name = "lark_docx_edit_mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server to edit Feishu / Lark docx online documents (block-level CRUD via Open Platform APIs)."
 readme = "README.md"
 requires-python = ">=3.10"

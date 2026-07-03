@@ -1,62 +1,71 @@
 # lark-docx-edit-mcp
 
-一个通过 [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) 让 AI 助手（Cursor / Claude Desktop / 其他 MCP 客户端）**直接编辑飞书 / Lark 在线 docx 文档**的最小服务。
+一个通过 [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) 让 AI 助手（Cursor / Claude Desktop 等）**直接编辑飞书 / Lark 在线 docx 文档**的最小服务。
 
 ## 为什么存在
 
-飞书官方的 [`@larksuiteoapi/lark-mcp`](https://github.com/larksuite/lark-openapi-mcp) 明确说明：
+飞书官方 [`@larksuiteoapi/lark-mcp`](https://github.com/larksuite/lark-openapi-mcp) 明确写：
 
 > ⚠️ **Document Editing**: Direct editing of Feishu cloud documents is not supported (only importing and reading are available)
 
-也就是说，官方 MCP 只能**新建**文档（把 markdown 导入成新文档）和**读**文档纯文本，无法在已有文档上做块级修改。本仓库补上这块能力，直接封装飞书开放平台 `docx v1 block` 系列 REST API：
+官方 MCP 只能**建**新文档、**读**纯文本，不能改已有文档的块。本仓库补上写侧：直接调飞书开放平台 `docx v1 block` 系列 REST API，做块级 CRUD。
 
 | 用途 | 官方 lark-mcp | **本项目** |
 |---|---|---|
-| 搜索文档 | ✅ | — |
-| 读取文档纯文本 | ✅ | — |
-| 导入 markdown 建新文档 | ✅ | — |
-| **列出块 / 定位 block_id** | ❌ | ✅ |
-| **改已有块的文本** | ❌ | ✅ |
-| **追加段落 / 标题 / 列表 / 引用 / 待办** | ❌ | ✅ |
-| **按索引删除子块区间** | ❌ | ✅ |
+| 搜索 / 读取 / 导入 | ✅ | — |
+| 列出块 / 定位 block_id | ❌ | ✅ |
+| 改块文本（保留样式） | ❌ | ✅ |
+| 追加段落 / 标题 / 列表 / 引用 / 待办 / **代码块** / **分割线** | ❌ | ✅ |
+| **批量更新**（一次一堆块，走 batch_update） | ❌ | ✅ |
+| **按 block_id 删除**（无需算 index） | ❌ | ✅ |
 
-两者互补：读用官方 lark-mcp，写用本仓库。
+## 提供的 MCP 工具（12 个）
 
-## 提供的 MCP 工具
+### 只读
 
-| 工具 | 行为 | 是否写入文档 |
+| 工具 | 作用 |
+|---|---|
+| `docx_list_blocks` | 列出文档所有块（block_id / parent / type / 文本预览） |
+| `docx_get_block` | 取单块原始 JSON + 纯文本预览 |
+| `docx_search_blocks` | 按关键字本地扫描定位 block_id |
+
+### 写入 —— 更新
+
+| 工具 | 作用 | 保留样式 |
 |---|---|---|
-| `docx_list_blocks` | 列出文档所有块（block_id / parent / type / 文本预览） | 否 |
-| `docx_get_block` | 取单块原始 JSON + 纯文本预览 | 否 |
-| `docx_search_blocks` | 按关键字本地匹配块（拿到 block_id 后再去改） | 否 |
-| `docx_update_text` | 把某个块的文本整体替换成 `new_text` | **是** |
-| `docx_replace_text_in_block` | 在指定块里 `find -> replace` | **是** |
-| `docx_append_text_blocks` | 在父块下追加段落 / 标题 / 列表项 / 引用 / 待办 | **是** |
-| `docx_delete_children` | 删除父块下 `[start_index, end_index)` 区间的子块 | **是** |
+| `docx_update_text` | 把某块文本整体换成 `new_text` | 默认 preserve_style=True，复用原第一个 text_run 的样式 |
+| `docx_replace_text_in_block` | 在块内 `find → replace` | ✅ 逐 element 就地替换，粗体 / 颜色 / 超链接不丢 |
+| `docx_update_block_elements` | 传入完整 elements 富结构透传 | ✅ 完全由你控制 |
+| `docx_batch_update_text` | 一次改多个块（走飞书 `batch_update`，一次网络往返） | ✅ 支持 preserve_style |
 
-> 改文本类工具目前是纯文本替换，会丢弃原有内联样式和超链接。要保留富文本请自行组装 `update_text_elements`。
+### 写入 —— 追加
 
-底层调用的飞书 API：
+| 工具 | 作用 |
+|---|---|
+| `docx_append_text_blocks` | 追加段落 / h1..h9 / bullet / ordered / quote / todo |
+| `docx_append_code_block` | 追加代码块，`language` 支持 python/go/typescript/... 名字或直接 int 枚举 |
+| `docx_append_divider` | 追加分割线 |
 
-- `GET  /open-apis/docx/v1/documents/:doc_id/blocks`
-- `GET  /open-apis/docx/v1/documents/:doc_id/blocks/:block_id`
-- `PATCH  /open-apis/docx/v1/documents/:doc_id/blocks/:block_id`
-- `POST /open-apis/docx/v1/documents/:doc_id/blocks/:block_id/children`
-- `DELETE /open-apis/docx/v1/documents/:doc_id/blocks/:block_id/children/batch_delete`
+### 写入 —— 删除
+
+| 工具 | 作用 |
+|---|---|
+| `docx_delete_children` | 删除 `[start_index, end_index)` 区间的子块 |
+| `docx_delete_block` | **按 block_id 删除单块**（自动定位 parent + index，索引漂移安全） |
 
 ## 飞书应用准备
 
-1. 在 [飞书开放平台](https://open.feishu.cn/app) 创建自建应用（或复用已有的），记下 **App ID** 和 **App Secret**。
-2. 「权限管理」里添加：
-   - **创建及编辑新版文档** `docx:document`（写操作必需）
-   - **查看新版文档** `docx:document:readonly`（若只读可用它替代）
-3. 发布应用版本并等待生效。
-4. **把应用加为要编辑文档的协作者**：
-   - 打开目标文档 → 分享 → 输入 App ID 或应用名 → 权限选「可编辑」。
-   - 知识库下的文档：把应用加入对应 Wiki 空间并给编辑权限。
-5. （可选）如果应用之前从未被分享过，需在应用后台确认「可被分享」已勾选。
+1. [飞书开放平台](https://open.feishu.cn/app) → 创建自建应用（或复用），记下 **App ID / App Secret**。
+2. 「权限管理」加上：
+   - `docx:document`（写操作必需）
+   - `docx:document:readonly`（若只读可替代）
+3. 发布版本，等生效。
+4. 二选一：
 
-> **权限模式**：本服务默认走 **tenant_access_token**（应用身份）。这意味着每个要写的文档都要走一次上面第 4 步的授权。如果你的场景是「AI 只操作我自己能看到的文档」，可以走 `LARK_USER_ACCESS_TOKEN` 用户身份模式（见下文环境变量）。
+   **A. 应用身份（默认，`tenant_access_token`）** —— 每个要改的文档都要把应用加为「可编辑」协作者。
+
+   **B. 用户身份（`user_access_token`，推荐）** —— 跑一次 `python -m lark_docx_edit_mcp login`，之后能改**你本人可见的所有文档**，不用挨个加协作者。
+      - 需要在飞书应用后台把 `http://127.0.0.1:8765/callback` 加到「重定向 URL 白名单」。
 
 ## 安装
 
@@ -69,6 +78,24 @@ python3 -m venv .venv
 . .venv/bin/activate
 pip install -e .
 ```
+
+## 一次性登录（可选，推荐）
+
+用户身份模式（B）需要跑一次登录，之后 tokens 自动 refresh：
+
+```bash
+export LARK_APP_ID=cli_xxxxxxxxxxxxxxxx
+export LARK_APP_SECRET=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+# 若海外: export LARK_DOMAIN=https://open.larksuite.com
+.venv/bin/python -m lark_docx_edit_mcp login
+```
+
+浏览器会自动打开飞书授权页，授权后 tokens 存到 `~/.lark_docx_edit_mcp/tokens.json`（chmod 600）。
+
+- `access_token` 每 2 小时到期，MCP server 启动或每次请求前**自动 refresh**（用 `refresh_token`）。
+- `refresh_token` 有效期 30 天，过期后再跑一次 `login` 即可。
+
+不跑 login 也可以，服务会自动 fallback 到 tenant_access_token 模式（应用身份）。
 
 ## 接入 MCP 客户端
 
@@ -91,109 +118,133 @@ pip install -e .
 }
 ```
 
-参考模板见 [`examples/mcp.json.example`](examples/mcp.json.example)。
-
-Claude Desktop / 其他 MCP 客户端结构类似，把 `command` / `args` / `env` 放进各自的配置文件即可。
+完整模板见 [`examples/mcp.json.example`](examples/mcp.json.example)。Claude Desktop 等其他客户端结构类似。
 
 ### 环境变量
 
 | 变量 | 必填 | 默认 | 说明 |
 |---|---|---|---|
-| `LARK_APP_ID` | ✔ | — | 飞书自建应用 App ID，形如 `cli_xxxxxxxxxxxxxxxx` |
+| `LARK_APP_ID` | ✔ | — | 飞书自建应用 App ID |
 | `LARK_APP_SECRET` | ✔ | — | 飞书自建应用 App Secret |
-| `LARK_DOMAIN` | ✘ | `https://open.feishu.cn` | 海外环境改 `https://open.larksuite.com` |
-| `LARK_USER_ACCESS_TOKEN` | ✘ | 空 | 提供后优先使用用户身份，跳过 tenant token 流程 |
+| `LARK_DOMAIN` | ✘ | `https://open.feishu.cn` | 海外改 `https://open.larksuite.com` |
+| `LARK_USER_ACCESS_TOKEN` | ✘ | 空 | 静态用户 token（**不会自动 refresh**，仅短期用） |
+| `LARK_TOKEN_CACHE_DIR` | ✘ | `~/.lark_docx_edit_mcp` | OAuth 缓存目录 |
+| `LARK_LOGIN_PORT` | ✘ | `8765` | login 时本地 OAuth 回调端口 |
+
+**鉴权优先级**：静态 `LARK_USER_ACCESS_TOKEN` > OAuth 缓存（自动 refresh） > `tenant_access_token`。
 
 ## 文档 ID 怎么取
 
-飞书 docx 的 URL 形如：
+飞书 docx URL 形如：
 
 ```
 https://<tenant>.feishu.cn/docx/RvKRdrQd1o6CZlxRYAnc2NxVnob
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 这个就是 document_id
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ document_id
 ```
 
 ## 典型工作流
 
-### 修改一句话
+### 修改一句话（保留样式）
 
 ```
-1. docx_search_blocks(document_id, keyword="旧文本")   # 找到 block_id
-2. docx_replace_text_in_block(document_id, block_id, find="旧文本", replace="新文本")
+1. docx_search_blocks(doc_id, keyword="旧文本")   # 找 block_id
+2. docx_replace_text_in_block(doc_id, block_id, find="旧文本", replace="新文本")
 ```
 
-### 在文档末尾追加一段
+`replace_text_in_block` 会逐 element 就地替换 content，粗体 / 颜色 / 超链接全保留。
+
+### 覆盖整块（保留主要样式）
 
 ```
-docx_append_text_blocks(
-    document_id="...",
-    parent_block_id="<same as document_id>",   # 加在文档根
-    texts=["这是新增的一段"],
-    style="text",
-)
+docx_update_text(doc_id, block_id, new_text="全新内容")
+# preserve_style=True 时：复用原来第一个 text_run 的 style
 ```
 
-### 加一个二级标题 + 三个要点
+### 精细控制（多段样式 / 混合超链接）
 
 ```
-docx_append_text_blocks(document_id, document_id, ["小节标题"], style="h2")
-docx_append_text_blocks(document_id, document_id, ["要点 1", "要点 2", "要点 3"], style="bullet")
+docx_update_block_elements(doc_id, block_id, elements=[
+  {"text_run": {"content": "hello ", "text_element_style": {"bold": true}}},
+  {"text_run": {"content": "world", "text_element_style": {"link": {"url": "https://..."}}}}
+])
 ```
 
-支持的 `style`：`text` / `p` / `h1..h9` / `bullet` / `ul` / `ordered` / `ol` / `quote` / `todo`。
+### 一次改多个块（走 batch_update）
 
-## 手动 smoke test
-
-```bash
-LARK_APP_ID=... LARK_APP_SECRET=... LARK_DOMAIN=https://open.feishu.cn \
-  .venv/bin/python - <<'PY'
-import asyncio, os
-from lark_docx_edit_mcp.lark_client import LarkClient
-
-async def main():
-    c = LarkClient(os.environ["LARK_APP_ID"], os.environ["LARK_APP_SECRET"], domain=os.environ["LARK_DOMAIN"])
-    r = await c.request("GET", f"/open-apis/docx/v1/documents/<DOC_ID>/blocks", params={"page_size": 5})
-    print(r)
-    await c.aclose()
-
-asyncio.run(main())
-PY
+```
+docx_batch_update_text(doc_id, updates=[
+  {"block_id": "b1", "new_text": "text 1"},
+  {"block_id": "b2", "new_text": "text 2"},
+  {"block_id": "b3", "elements": [ /* 富结构 */ ]},
+])
 ```
 
-## 常见错误码速查
+一次请求最多 200 项（飞书上限）。
+
+### 追加内容
+
+```
+docx_append_text_blocks(doc_id, doc_id, ["小节标题"], style="h2")
+docx_append_text_blocks(doc_id, doc_id, ["要点 1", "要点 2"], style="bullet")
+docx_append_code_block(doc_id, doc_id, "print('hi')", language="python")
+docx_append_divider(doc_id, doc_id)
+```
+
+### 删除
+
+按 block_id（推荐，无索引漂移风险）：
+
+```
+docx_delete_block(doc_id, block_id)
+```
+
+按区间：
+
+```
+docx_delete_children(doc_id, parent_id, start_index=5, end_index=10)
+```
+
+## 支持的样式 / 语言
+
+- `docx_append_text_blocks` 的 `style`：`text` / `p` / `h1..h9` / `bullet` / `ul` / `ordered` / `ol` / `quote` / `todo`
+- `docx_append_code_block` 的 `language`（常见的，其他直接传 int）：
+  `python` `javascript` `typescript` `java` `go` `rust` `c` `cpp` `csharp` `ruby` `php` `swift` `kotlin` `bash` `shell` `sql` `html` `css` `json` `yaml` `xml` `markdown` `toml` `dockerfile` `graphql` `plaintext` `r` `dart` `lua` `perl` `powershell` ...
+
+## 常见错误码
 
 | Code | 含义 | 处理 |
 |---|---|---|
-| `99991672` | 应用没开对应 scope | 到开放平台 → 权限管理 → 加 `docx:document` |
-| `1770032` | 应用对该文档无权限 | 把应用加为文档协作者（可编辑） |
-| `1254030` / `1254040` | 权限受限 / 编辑冲突 | 检查文档协作者、版本状态 |
+| `99991672` | 应用没开对应 scope | 应用后台 → 权限管理 → 加 `docx:document` |
+| `1770032` | 应用对该文档无权限 | 加应用为文档协作者（可编辑），或改用 user 身份 |
+| `1254040` | 编辑冲突 / 版本 | 等一下重试，或检查 document_revision_id |
 
 ## 已知限制
 
-- 改文本目前是 plain text，会丢失原有内联样式（粗体 / 颜色 / 超链接）。
-- 尚未封装表格 / 多维表 / 图片 / 文件 / 代码块创建（要用 `POST children` 传对应 `block_type` 结构，欢迎 PR）。
-- 飞书单次创建子块上限 50，工具内已强校验。
-- tenant_access_token 模式下，被编辑的文档必须先加应用为「可编辑」协作者。
+- `docx_update_text` 的 `preserve_style` 是"复用第一个 text_run 的 style"—— 原来若混合了多段样式或 mention，会被合并成一个 text_run；要精细控制请用 `docx_update_block_elements`。
+- `docx_replace_text_in_block` 只匹配 **单个 text_run 内部** 的 find，跨 element 边界不会命中（会返回 `changed=False` 并给出提示）。
+- 不支持表格 / 多维表 / 图片 / 文件块的创建（结构复杂，欢迎 PR）。
+- 飞书单次创建子块上限 50，`batch_update` 上限 200（工具内已强校验）。
 
 ## Roadmap
 
-- [ ] 支持富文本 elements 透传（保留样式 / 超链接 / mention）
-- [ ] 支持代码块 / 表格 / 图片块的创建
-- [ ] `docx_move_block` / `docx_batch_update`
-- [ ] `LARK_USER_ACCESS_TOKEN` 通过内置 OAuth 命令直接登录并缓存
+- [ ] 表格 / 图片块的创建
+- [ ] `docx_move_block`
+- [ ] 错误码 → 中文诊断映射（少一步 google）
+- [ ] mock 测试 + CI
 
 ## 开发
 
 ```bash
-pip install -e .
-python -c "from lark_docx_edit_mcp import server; print(server.mcp.name)"
+pip install -e ".[dev]"
+python -c "from lark_docx_edit_mcp import server; import asyncio; asyncio.run(server.mcp.list_tools())"
 ```
 
-代码风格建议：
+代码风格：
 
 - Python 3.10+，异步 I/O 走 `httpx.AsyncClient`
 - 新增 MCP 工具：加到 `src/lark_docx_edit_mcp/server.py`，用 `@mcp.tool()` 装饰
-- block_type 相关的常量放 `src/lark_docx_edit_mcp/block_helpers.py`
+- block_type 相关的常量与构造器放 `src/lark_docx_edit_mcp/block_helpers.py`
+- OAuth 相关放 `src/lark_docx_edit_mcp/oauth.py`
 
 ## License
 

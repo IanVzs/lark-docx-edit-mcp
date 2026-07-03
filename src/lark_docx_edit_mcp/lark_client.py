@@ -1,26 +1,39 @@
 """飞书 / Lark 开放平台 HTTP client。
 
-支持 tenant_access_token（应用身份）和 user_access_token（用户身份）两种鉴权。
-默认走 tenant，环境变量提供 user token 时优先用 user token。
+鉴权优先级：
+1. `user_access_token`（静态字符串，由 env `LARK_USER_ACCESS_TOKEN` 提供，不会自动 refresh）
+2. `oauth_store`（`oauth.TokenStore`）—— 快过期时自动 refresh
+3. tenant_access_token（应用身份，7200s TTL）
 
-域名通过 LARK_DOMAIN 切换：
-- 国内：https://open.feishu.cn  (默认)
-- 海外：https://open.larksuite.com
+域名通过 `LARK_DOMAIN` 切换：
+- 国内 https://open.feishu.cn （默认）
+- 海外 https://open.larksuite.com
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import httpx
+
+
+if TYPE_CHECKING:  # 避免运行时循环导入
+    from .oauth import TokenStore
 
 
 class LarkAPIError(RuntimeError):
     """飞书开放平台业务错误（code != 0）。"""
 
-    def __init__(self, code: int, msg: str, method: str, path: str, payload: dict | None = None):
+    def __init__(
+        self,
+        code: int,
+        msg: str,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+    ):
         self.code = code
         self.msg = msg
         self.method = method
@@ -37,14 +50,15 @@ class LarkClient:
         *,
         domain: str = "https://open.feishu.cn",
         user_access_token: Optional[str] = None,
+        oauth_store: Optional["TokenStore"] = None,
         timeout: float = 30.0,
     ) -> None:
         self.app_id = app_id
         self.app_secret = app_secret
         self.domain = domain.rstrip("/")
         self.user_access_token = user_access_token
+        self.oauth_store = oauth_store
         self._tenant_token: Optional[str] = None
-        # 飞书 tenant_access_token 默认 7200s 有效，提前 5min 刷新
         self._tenant_token_expires_at: float = 0.0
         self._token_lock = asyncio.Lock()
         self._client = httpx.AsyncClient(timeout=timeout)
@@ -53,6 +67,8 @@ class LarkClient:
         await self._client.aclose()
 
     async def _refresh_tenant_token(self) -> str:
+        """获取 / 刷新 tenant_access_token，提前 5 分钟到期就刷新。"""
+
         async with self._token_lock:
             now = time.time()
             if self._tenant_token and now < self._tenant_token_expires_at - 300:
@@ -75,9 +91,51 @@ class LarkClient:
             self._tenant_token_expires_at = now + int(data.get("expire", 7200))
             return self._tenant_token
 
+    async def _ensure_oauth_fresh(self) -> None:
+        """若 oauth_store 的 access token 快过期，用 tenant token 触发 refresh。"""
+
+        store = self.oauth_store
+        if store is None:
+            return
+        # 双检查：先无锁快判，再锁内确认
+        if not store.access_expiring_soon():
+            return
+        async with self._token_lock:
+            if not store.access_expiring_soon():
+                return
+            # refresh 需要 tenant token（不通过 _token_lock 递归，直接内联刷新逻辑）
+            now = time.time()
+            if not self._tenant_token or now >= self._tenant_token_expires_at - 300:
+                r = await self._client.post(
+                    f"{self.domain}/open-apis/auth/v3/tenant_access_token/internal",
+                    json={"app_id": self.app_id, "app_secret": self.app_secret},
+                )
+                r.raise_for_status()
+                d = r.json()
+                if d.get("code") != 0:
+                    raise LarkAPIError(
+                        code=int(d.get("code", -1)),
+                        msg=str(d.get("msg", "")),
+                        method="POST",
+                        path="/open-apis/auth/v3/tenant_access_token/internal",
+                        payload=d,
+                    )
+                self._tenant_token = d["tenant_access_token"]
+                self._tenant_token_expires_at = now + int(d.get("expire", 7200))
+            await store.refresh(self._client, self._tenant_token)
+
     async def _auth_header(self) -> dict[str, str]:
         if self.user_access_token:
             return {"Authorization": f"Bearer {self.user_access_token}"}
+        if self.oauth_store is not None:
+            await self._ensure_oauth_fresh()
+            token = self.oauth_store.access_token
+            if not token:
+                raise RuntimeError(
+                    "oauth_store 未存有 access_token，请先跑 "
+                    "`python -m lark_docx_edit_mcp login`"
+                )
+            return {"Authorization": f"Bearer {token}"}
         token = await self._refresh_tenant_token()
         return {"Authorization": f"Bearer {token}"}
 
